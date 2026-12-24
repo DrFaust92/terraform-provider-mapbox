@@ -4,6 +4,8 @@
 package provider
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +23,7 @@ func TestClientErrorMessage(t *testing.T) {
 	token := "sk.secret"
 	client := &Client{AccessToken: &token, BaseURL: server.URL + "/"}
 
-	_, err := client.Get("tokens/v2/user")
+	_, err := client.Get(context.Background(), "tokens/v2/user")
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -35,7 +37,7 @@ func TestClientRedactsAccessTokenOnTransportError(t *testing.T) {
 	// Nothing listens on port 1, so the request fails at the transport layer.
 	client := &Client{AccessToken: &token, BaseURL: "http://127.0.0.1:1/"}
 
-	_, err := client.Get("tokens/v2/user")
+	_, err := client.Get(context.Background(), "tokens/v2/user")
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -69,7 +71,7 @@ func TestListTokensPagination(t *testing.T) {
 	token := "pk.test"
 	client := &Client{AccessToken: &token, BaseURL: server.URL + "/"}
 
-	tokens, err := client.listTokens("user")
+	tokens, err := client.listTokens(context.Background(), "user")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +90,7 @@ func TestListTokensNotFound(t *testing.T) {
 	token := "pk.test"
 	client := &Client{AccessToken: &token, BaseURL: server.URL + "/"}
 
-	_, err := client.listTokens("user")
+	_, err := client.listTokens(context.Background(), "user")
 	if !isNotFound(err) {
 		t.Fatalf("expected not found error, got %v", err)
 	}
@@ -120,5 +122,53 @@ func TestTokenId(t *testing.T) {
 	id, user, err := tokenId("abc:user")
 	if err != nil || id != "abc" || user != "user" {
 		t.Errorf("unexpected result: %q %q %v", id, user, err)
+	}
+}
+
+func TestClientErrorWithoutMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(strings.Repeat("x", 2*maxErrorBody)))
+	}))
+	defer server.Close()
+
+	token := "pk.test"
+	client := &Client{AccessToken: &token, BaseURL: server.URL + "/"}
+
+	_, err := client.Get(context.Background(), "tokens/v2/user")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "502 GET tokens/v2/user") {
+		t.Errorf("expected status, method and endpoint in error, got %q", err)
+	}
+	if len(err.Error()) > maxErrorBody+100 {
+		t.Errorf("error body not truncated, length %d", len(err.Error()))
+	}
+
+	empty := Error{StatusCode: http.StatusNotFound, Method: "GET", Endpoint: "tokens/v2/user"}
+	if !strings.Contains(empty.Error(), "Not Found") {
+		t.Errorf("expected HTTP status text when the API sends no message, got %q", empty.Error())
+	}
+}
+
+func TestClientHonoursContextCancellation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	token := "sk.secret"
+	client := &Client{AccessToken: &token, BaseURL: server.URL + "/"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := client.Get(ctx, "tokens/v2/user")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Errorf("access token leaked in error: %q", err)
 	}
 }

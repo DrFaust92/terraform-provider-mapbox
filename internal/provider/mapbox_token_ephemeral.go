@@ -87,9 +87,9 @@ func (r *TokenEphemeralResource) Open(ctx context.Context, req ephemeral.OpenReq
 		return
 	}
 
-	tokens, err := r.client.listTokens(data.Username.ValueString())
+	tokens, err := r.client.listTokens(ctx, data.Username.ValueString())
 	if err != nil {
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to list tokens, got error: %s", err))
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to list tokens of user %q, got error: %s", data.Username.ValueString(), err))
 		return
 	}
 
