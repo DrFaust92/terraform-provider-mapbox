@@ -25,6 +25,19 @@
       "schedule": [
         "before 6am on monday"
       ]
+    },
+    {
+      "description": "Major updates of indirect Go modules change the import path (/vN), which nothing imports, so go mod tidy reverts them and the PR can never pass",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchDepTypes": [
+        "indirect"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
     }
   ]
 }
