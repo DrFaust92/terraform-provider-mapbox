@@ -50,22 +50,8 @@ func (r *TokenListResource) ListResourceConfigSchema(ctx context.Context, req li
 }
 
 func (r *TokenListResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	// Prevent panic if the provider has not been configured.
-	if req.ProviderData == nil {
-		return
-	}
-
-	client, ok := req.ProviderData.(*Client)
-
-	if !ok {
-		resp.Diagnostics.AddError(
-			"Unexpected List Resource Configure Type",
-			fmt.Sprintf("Expected *Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
-		)
-
-		return
-	}
-
+	client, diags := clientFromProviderData(req.ProviderData, "List Resource")
+	resp.Diagnostics.Append(diags...)
 	r.client = client
 }
 
@@ -114,7 +100,7 @@ func (r *TokenListResource) List(ctx context.Context, req list.ListRequest, stre
 
 		if req.IncludeResource {
 			model := TokenResourceModel{
-				Id:         types.StringValue(fmt.Sprintf("%s:%s", *token.Id, userName)),
+				Id:         types.StringValue(tokenResourceID(*token.Id, userName)),
 				TokenId:    types.StringPointerValue(token.Id),
 				Username:   types.StringValue(userName),
 				Note:       types.StringValue(token.Note),
