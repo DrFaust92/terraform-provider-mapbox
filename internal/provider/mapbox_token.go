@@ -221,7 +221,7 @@ func (r *TokenResource) Configure(ctx context.Context, req resource.ConfigureReq
 	if !ok {
 		resp.Diagnostics.AddError(
 			"Unexpected Resource Configure Type",
-			fmt.Sprintf("Expected *http.Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
+			fmt.Sprintf("Expected *Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
 		)
 
 		return
@@ -246,10 +246,13 @@ func (r *TokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 	}
 
 	urls := make([]string, 0, len(data.AllowedUrls.Elements()))
-	data.AllowedUrls.ElementsAs(ctx, &urls, false)
+	resp.Diagnostics.Append(data.AllowedUrls.ElementsAs(ctx, &urls, false)...)
 
 	scopes := make([]string, 0, len(data.Scopes.Elements()))
-	data.Scopes.ElementsAs(ctx, &scopes, false)
+	resp.Diagnostics.Append(data.Scopes.ElementsAs(ctx, &scopes, false)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	createBody := tokenCreateBody{
 		Note:        data.Note.ValueString(),
@@ -266,9 +269,11 @@ func (r *TokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 	// If applicable, this is a great opportunity to initialize any necessary
 	// provider client data and make a call using it.
-	httpReq, err := r.client.Post(fmt.Sprintf("tokens/v2/%s", url.PathEscape(data.Username.ValueString())), bytes.NewBuffer(bytedata))
+	tflog.Debug(ctx, "creating token", map[string]any{"username": data.Username.ValueString()})
+
+	httpReq, err := r.client.Post(ctx, fmt.Sprintf("tokens/v2/%s", url.PathEscape(data.Username.ValueString())), bytes.NewBuffer(bytedata))
 	if err != nil {
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to create token, got error: %s", err))
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to create token for user %q, got error: %s", data.Username.ValueString(), err))
 		return
 	}
 	defer func() {
@@ -277,7 +282,7 @@ func (r *TokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 	body, readerr := io.ReadAll(httpReq.Body)
 	if readerr != nil {
-		resp.Diagnostics.AddError("Read Error", fmt.Sprintf("Unable to create token, got error: %s", readerr))
+		resp.Diagnostics.AddError("Read Error", fmt.Sprintf("Unable to read create token response for user %q, got error: %s", data.Username.ValueString(), readerr))
 		return
 	}
 
@@ -285,7 +290,7 @@ func (r *TokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 	decodeerr := json.Unmarshal(body, &token)
 	if decodeerr != nil {
-		resp.Diagnostics.AddError("Unmarshall Error", fmt.Sprintf("Unable to create token, got error: %s", decodeerr))
+		resp.Diagnostics.AddError("Unmarshall Error", fmt.Sprintf("Unable to decode create token response for user %q (HTTP %d), got error: %s", data.Username.ValueString(), httpReq.StatusCode, decodeerr))
 		return
 	}
 
@@ -303,9 +308,7 @@ func (r *TokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 		data.Token = types.StringValue(*token.Token)
 	}
 
-	// Write logs using the tflog package
-	// Documentation: https://terraform.io/plugin/log
-	tflog.Trace(ctx, "created a resource")
+	tflog.Debug(ctx, "created token", map[string]any{"token_id": *token.Id, "username": data.Username.ValueString()})
 
 	// Save data into Terraform state
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
@@ -336,13 +339,16 @@ func (r *TokenResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 
-	tokens, err := r.client.listTokens(userName)
+	tflog.Debug(ctx, "reading token", map[string]any{"token_id": id, "username": userName})
+
+	tokens, err := r.client.listTokens(ctx, userName)
 	if err != nil {
 		if isNotFound(err) {
+			tflog.Warn(ctx, "token owner not found, removing token from state", map[string]any{"token_id": id, "username": userName})
 			resp.State.RemoveResource(ctx)
 			return
 		}
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read token, got error: %s", err))
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to read token %q of user %q, got error: %s", id, userName, err))
 		return
 	}
 
@@ -356,7 +362,7 @@ func (r *TokenResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	}
 
 	if token == nil {
-		tflog.Warn(ctx, "token not found, removing from state", map[string]any{"token_id": id})
+		tflog.Warn(ctx, "token not found, removing from state", map[string]any{"token_id": id, "username": userName})
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -410,10 +416,13 @@ func (r *TokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 
 	urls := make([]string, 0, len(data.AllowedUrls.Elements()))
-	data.AllowedUrls.ElementsAs(ctx, &urls, false)
+	resp.Diagnostics.Append(data.AllowedUrls.ElementsAs(ctx, &urls, false)...)
 
 	scopes := make([]string, 0, len(data.Scopes.Elements()))
-	data.Scopes.ElementsAs(ctx, &scopes, false)
+	resp.Diagnostics.Append(data.Scopes.ElementsAs(ctx, &scopes, false)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	createBody := tokenCreateBody{
 		Note:        data.Note.ValueString(),
@@ -444,9 +453,11 @@ func (r *TokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 	}
 	data.TokenId = types.StringValue(id)
 
-	updateResp, err := r.client.Patch(fmt.Sprintf("tokens/v2/%s/%s", url.PathEscape(userName), url.PathEscape(id)), bytes.NewBuffer(bytedata))
+	tflog.Debug(ctx, "updating token", map[string]any{"token_id": id, "username": userName})
+
+	updateResp, err := r.client.Patch(ctx, fmt.Sprintf("tokens/v2/%s/%s", url.PathEscape(userName), url.PathEscape(id)), bytes.NewBuffer(bytedata))
 	if err != nil {
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update token, got error: %s", err))
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update token %q of user %q, got error: %s", id, userName, err))
 		return
 	}
 	if updateResp != nil {
@@ -484,12 +495,15 @@ func (r *TokenResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 		return
 	}
 
-	deleteResp, err := r.client.Delete(fmt.Sprintf("tokens/v2/%s/%s", url.PathEscape(userName), url.PathEscape(id)))
+	tflog.Debug(ctx, "deleting token", map[string]any{"token_id": id, "username": userName})
+
+	deleteResp, err := r.client.Delete(ctx, fmt.Sprintf("tokens/v2/%s/%s", url.PathEscape(userName), url.PathEscape(id)))
 	if isNotFound(err) {
+		tflog.Warn(ctx, "token already deleted", map[string]any{"token_id": id, "username": userName})
 		return
 	}
 	if err != nil {
-		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to delete token, got error: %s", err))
+		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to delete token %q of user %q, got error: %s", id, userName, err))
 		return
 	}
 	if deleteResp != nil {
@@ -538,7 +552,7 @@ func isNotFound(err error) bool {
 
 // listTokens returns all tokens of an account, following the pagination
 // cursor in the Link header.
-func (c *Client) listTokens(userName string) ([]*tokenCreateBody, error) {
+func (c *Client) listTokens(ctx context.Context, userName string) ([]*tokenCreateBody, error) {
 	var all []*tokenCreateBody
 	seen := map[string]bool{}
 	start := ""
@@ -549,7 +563,7 @@ func (c *Client) listTokens(userName string) ([]*tokenCreateBody, error) {
 			endpoint += "&start=" + url.QueryEscape(start)
 		}
 
-		httpResp, err := c.Get(endpoint)
+		httpResp, err := c.Get(ctx, endpoint)
 		if err != nil {
 			return nil, err
 		}
@@ -557,12 +571,12 @@ func (c *Client) listTokens(userName string) ([]*tokenCreateBody, error) {
 		body, err := io.ReadAll(httpResp.Body)
 		_ = httpResp.Body.Close()
 		if err != nil {
-			return nil, fmt.Errorf("read response: %w", err)
+			return nil, fmt.Errorf("read list tokens response for user %q: %w", userName, err)
 		}
 
 		var tokens []*tokenCreateBody
 		if err := json.Unmarshal(body, &tokens); err != nil {
-			return nil, fmt.Errorf("decode response: %w", err)
+			return nil, fmt.Errorf("decode list tokens response for user %q (HTTP %d): %w", userName, httpResp.StatusCode, err)
 		}
 		all = append(all, tokens...)
 

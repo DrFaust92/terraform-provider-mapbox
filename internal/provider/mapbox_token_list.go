@@ -86,10 +86,10 @@ func (r *TokenListResource) List(ctx context.Context, req list.ListRequest, stre
 
 	userName := config.Username.ValueString()
 
-	tokens, err := r.client.listTokens(userName)
+	tokens, err := r.client.listTokens(ctx, userName)
 	if err != nil {
 		result := req.NewListResult(ctx)
-		result.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to list tokens, got error: %s", err))
+		result.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to list tokens of user %q, got error: %s", userName, err))
 		stream.Results = slices.Values([]list.ListResult{result})
 		return
 	}

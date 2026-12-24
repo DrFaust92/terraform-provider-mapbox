@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
 // Ensure MapBoxProvider satisfies various provider interfaces.
@@ -71,8 +72,10 @@ func (p *MapBoxProvider) Configure(ctx context.Context, req provider.ConfigureRe
 		HTTPClient: &http.Client{Timeout: httpTimeout},
 	}
 
+	tokenSource := "MAPBOX_ACCESS_TOKEN environment variable"
 	if data.AccessToken.ValueString() != "" {
 		accessToken = data.AccessToken.ValueString()
+		tokenSource = "provider configuration"
 	}
 
 	if accessToken == "" {
@@ -83,6 +86,8 @@ func (p *MapBoxProvider) Configure(ctx context.Context, req provider.ConfigureRe
 				"configuration block access_token attribute.",
 		)
 		// Not returning early allows the logic to collect all errors.
+	} else {
+		tflog.Debug(ctx, "configured Mapbox client", map[string]any{"access_token_source": tokenSource})
 	}
 
 	client.AccessToken = &accessToken

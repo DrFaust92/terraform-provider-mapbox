@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ type Error struct {
 	} `json:"error,omitempty"`
 	Type       string `json:"type,omitempty"`
 	StatusCode int
+	Method     string
 	Endpoint   string
 }
 
@@ -29,8 +31,11 @@ func (e Error) Error() string {
 	if message == "" {
 		message = e.APIError.Message
 	}
+	if message == "" {
+		message = http.StatusText(e.StatusCode)
+	}
 
-	return fmt.Sprintf("API Error: %d %s %s", e.StatusCode, e.Endpoint, message)
+	return fmt.Sprintf("API Error: %d %s %s: %s", e.StatusCode, e.Method, e.Endpoint, message)
 }
 
 const (
@@ -50,7 +55,7 @@ type Client struct {
 var errNoResponse = errors.New("no response returned from API")
 
 // Do Will just call the bitbucket api but also add auth to it and some extra headers
-func (c *Client) Do(method, endpoint string, payload *bytes.Buffer, contentType string) (*http.Response, error) {
+func (c *Client) Do(ctx context.Context, method, endpoint string, payload *bytes.Buffer, contentType string) (*http.Response, error) {
 	baseURL := MapBoxEndpoint
 	if c.BaseURL != "" {
 		baseURL = c.BaseURL
@@ -58,7 +63,7 @@ func (c *Client) Do(method, endpoint string, payload *bytes.Buffer, contentType 
 	absoluteendpoint := baseURL + endpoint
 
 	client := c.httpClient()
-	req, err := c.buildRequest(method, absoluteendpoint, payload, contentType)
+	req, err := c.buildRequest(ctx, method, absoluteendpoint, payload, contentType)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +77,7 @@ func (c *Client) Do(method, endpoint string, payload *bytes.Buffer, contentType 
 		return nil, fmt.Errorf("%w for %s %s", errNoResponse, method, absoluteendpoint)
 	}
 
-	if err := c.checkAPIError(resp, endpoint); err != nil {
+	if err := c.checkAPIError(resp, method, endpoint); err != nil {
 		return resp, err
 	}
 
@@ -105,13 +110,13 @@ func (c *Client) httpClient() *http.Client {
 // a plan or apply indefinitely.
 const httpTimeout = 2 * time.Minute
 
-func (c *Client) buildRequest(method, absoluteendpoint string, payload *bytes.Buffer, contentType string) (*http.Request, error) {
+func (c *Client) buildRequest(ctx context.Context, method, absoluteendpoint string, payload *bytes.Buffer, contentType string) (*http.Request, error) {
 	var bodyreader io.Reader
 	if payload != nil {
 		bodyreader = payload
 	}
 
-	req, err := http.NewRequest(method, absoluteendpoint, bodyreader)
+	req, err := http.NewRequestWithContext(ctx, method, absoluteendpoint, bodyreader)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -130,7 +135,11 @@ func (c *Client) buildRequest(method, absoluteendpoint string, payload *bytes.Bu
 	return req, nil
 }
 
-func (c *Client) checkAPIError(resp *http.Response, endpoint string) error {
+// maxErrorBody caps how much of an error response is read into a diagnostic,
+// so an HTML error page from a proxy does not flood the output.
+const maxErrorBody = 4 << 10
+
+func (c *Client) checkAPIError(resp *http.Response, method, endpoint string) error {
 	if resp.StatusCode < 400 && resp.StatusCode >= 200 {
 		return nil
 	}
@@ -141,48 +150,49 @@ func (c *Client) checkAPIError(resp *http.Response, endpoint string) error {
 
 	apiError := Error{
 		StatusCode: resp.StatusCode,
+		Method:     method,
 		Endpoint:   endpoint,
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 	if err != nil {
 		return fmt.Errorf("read error response: %w", err)
 	}
 
 	err = json.Unmarshal(body, &apiError)
 	if err != nil {
-		apiError.APIError.Message = string(body)
+		apiError.APIError.Message = strings.TrimSpace(string(body))
 	}
 
 	return apiError
 }
 
 // Get is just a helper method to do but with a GET verb
-func (c *Client) Get(endpoint string) (*http.Response, error) {
-	return c.Do("GET", endpoint, nil, "application/json")
+func (c *Client) Get(ctx context.Context, endpoint string) (*http.Response, error) {
+	return c.Do(ctx, "GET", endpoint, nil, "application/json")
 }
 
 // Post is just a helper method to do but with a POST verb
-func (c *Client) Post(endpoint string, jsonpayload *bytes.Buffer) (*http.Response, error) {
-	return c.Do("POST", endpoint, jsonpayload, "application/json")
+func (c *Client) Post(ctx context.Context, endpoint string, jsonpayload *bytes.Buffer) (*http.Response, error) {
+	return c.Do(ctx, "POST", endpoint, jsonpayload, "application/json")
 }
 
 // Patch is just a helper method to do but with a PATCH verb
-func (c *Client) Patch(endpoint string, jsonpayload *bytes.Buffer) (*http.Response, error) {
-	return c.Do("PATCH", endpoint, jsonpayload, "application/json")
+func (c *Client) Patch(ctx context.Context, endpoint string, jsonpayload *bytes.Buffer) (*http.Response, error) {
+	return c.Do(ctx, "PATCH", endpoint, jsonpayload, "application/json")
 }
 
 // Put is just a helper method to do but with a PUT verb
-func (c *Client) Put(endpoint string, jsonpayload *bytes.Buffer) (*http.Response, error) {
-	return c.Do("PUT", endpoint, jsonpayload, "application/json")
+func (c *Client) Put(ctx context.Context, endpoint string, jsonpayload *bytes.Buffer) (*http.Response, error) {
+	return c.Do(ctx, "PUT", endpoint, jsonpayload, "application/json")
 }
 
 // PutOnly is just a helper method to do but with a PUT verb and a nil body
-func (c *Client) PutOnly(endpoint string) (*http.Response, error) {
-	return c.Do("PUT", endpoint, nil, "application/json")
+func (c *Client) PutOnly(ctx context.Context, endpoint string) (*http.Response, error) {
+	return c.Do(ctx, "PUT", endpoint, nil, "application/json")
 }
 
 // Delete is just a helper to Do but with a DELETE verb
-func (c *Client) Delete(endpoint string) (*http.Response, error) {
-	return c.Do("DELETE", endpoint, nil, "application/json")
+func (c *Client) Delete(ctx context.Context, endpoint string) (*http.Response, error) {
+	return c.Do(ctx, "DELETE", endpoint, nil, "application/json")
 }
