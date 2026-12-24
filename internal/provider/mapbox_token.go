@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
@@ -211,22 +212,8 @@ func (r *TokenResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 }
 
 func (r *TokenResource) Configure(ctx context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	// Prevent panic if the provider has not been configured.
-	if req.ProviderData == nil {
-		return
-	}
-
-	client, ok := req.ProviderData.(*Client)
-
-	if !ok {
-		resp.Diagnostics.AddError(
-			"Unexpected Resource Configure Type",
-			fmt.Sprintf("Expected *Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
-		)
-
-		return
-	}
-
+	client, diags := clientFromProviderData(req.ProviderData, "Resource")
+	resp.Diagnostics.Append(diags...)
 	r.client = client
 }
 
@@ -245,25 +232,9 @@ func (r *TokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 		return
 	}
 
-	urls := make([]string, 0, len(data.AllowedUrls.Elements()))
-	resp.Diagnostics.Append(data.AllowedUrls.ElementsAs(ctx, &urls, false)...)
-
-	scopes := make([]string, 0, len(data.Scopes.Elements()))
-	resp.Diagnostics.Append(data.Scopes.ElementsAs(ctx, &scopes, false)...)
+	payload, diags := tokenRequestPayload(ctx, data)
+	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	createBody := tokenCreateBody{
-		Note:        data.Note.ValueString(),
-		Scopes:      scopes,
-		AllowedUrls: urls,
-	}
-
-	bytedata, err := json.Marshal(createBody)
-
-	if err != nil {
-		resp.Diagnostics.AddError("Parsing Error", fmt.Sprintf("Unable to parse resquest, got error: %s", err))
 		return
 	}
 
@@ -271,7 +242,7 @@ func (r *TokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 	// provider client data and make a call using it.
 	tflog.Debug(ctx, "creating token", map[string]any{"username": data.Username.ValueString()})
 
-	httpReq, err := r.client.Post(ctx, fmt.Sprintf("tokens/v2/%s", url.PathEscape(data.Username.ValueString())), bytes.NewBuffer(bytedata))
+	httpReq, err := r.client.Post(ctx, tokenEndpoint(data.Username.ValueString(), ""), payload)
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to create token for user %q, got error: %s", data.Username.ValueString(), err))
 		return
@@ -301,7 +272,7 @@ func (r *TokenResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 	// For the purposes of this token code, hardcoding a response value to
 	// save into the Terraform state.
-	data.Id = types.StringValue(fmt.Sprintf("%s:%s", *token.Id, data.Username.ValueString()))
+	data.Id = types.StringValue(tokenResourceID(*token.Id, data.Username.ValueString()))
 	data.TokenId = types.StringValue(*token.Id)
 	data.Token = types.StringNull()
 	if data.StoreToken.ValueBool() {
@@ -415,25 +386,9 @@ func (r *TokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 
-	urls := make([]string, 0, len(data.AllowedUrls.Elements()))
-	resp.Diagnostics.Append(data.AllowedUrls.ElementsAs(ctx, &urls, false)...)
-
-	scopes := make([]string, 0, len(data.Scopes.Elements()))
-	resp.Diagnostics.Append(data.Scopes.ElementsAs(ctx, &scopes, false)...)
+	payload, diags := tokenRequestPayload(ctx, data)
+	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
-		return
-	}
-
-	createBody := tokenCreateBody{
-		Note:        data.Note.ValueString(),
-		Scopes:      scopes,
-		AllowedUrls: urls,
-	}
-
-	bytedata, err := json.Marshal(createBody)
-
-	if err != nil {
-		resp.Diagnostics.AddError("Parsing Error", fmt.Sprintf("Unable to parse resquest, got error: %s", err))
 		return
 	}
 
@@ -455,7 +410,7 @@ func (r *TokenResource) Update(ctx context.Context, req resource.UpdateRequest, 
 
 	tflog.Debug(ctx, "updating token", map[string]any{"token_id": id, "username": userName})
 
-	updateResp, err := r.client.Patch(ctx, fmt.Sprintf("tokens/v2/%s/%s", url.PathEscape(userName), url.PathEscape(id)), bytes.NewBuffer(bytedata))
+	updateResp, err := r.client.Patch(ctx, tokenEndpoint(userName, id), payload)
 	if err != nil {
 		resp.Diagnostics.AddError("Client Error", fmt.Sprintf("Unable to update token %q of user %q, got error: %s", id, userName, err))
 		return
@@ -497,7 +452,7 @@ func (r *TokenResource) Delete(ctx context.Context, req resource.DeleteRequest, 
 
 	tflog.Debug(ctx, "deleting token", map[string]any{"token_id": id, "username": userName})
 
-	deleteResp, err := r.client.Delete(ctx, fmt.Sprintf("tokens/v2/%s/%s", url.PathEscape(userName), url.PathEscape(id)))
+	deleteResp, err := r.client.Delete(ctx, tokenEndpoint(userName, id))
 	if isNotFound(err) {
 		tflog.Warn(ctx, "token already deleted", map[string]any{"token_id": id, "username": userName})
 		return
@@ -522,7 +477,7 @@ func (r *TokenResource) ImportState(ctx context.Context, req resource.ImportStat
 			return
 		}
 
-		id := fmt.Sprintf("%s:%s", identity.TokenId.ValueString(), identity.Username.ValueString())
+		id := tokenResourceID(identity.TokenId.ValueString(), identity.Username.ValueString())
 		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
 		return
 	}
@@ -533,6 +488,48 @@ func (r *TokenResource) ImportState(ctx context.Context, req resource.ImportStat
 		return
 	}
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
+// tokenRequestPayload builds the JSON body shared by the create and update
+// token requests.
+func tokenRequestPayload(ctx context.Context, data TokenResourceModel) (*bytes.Buffer, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
+	urls := make([]string, 0, len(data.AllowedUrls.Elements()))
+	diags.Append(data.AllowedUrls.ElementsAs(ctx, &urls, false)...)
+
+	scopes := make([]string, 0, len(data.Scopes.Elements()))
+	diags.Append(data.Scopes.ElementsAs(ctx, &scopes, false)...)
+	if diags.HasError() {
+		return nil, diags
+	}
+
+	bytedata, err := json.Marshal(tokenCreateBody{
+		Note:        data.Note.ValueString(),
+		Scopes:      scopes,
+		AllowedUrls: urls,
+	})
+	if err != nil {
+		diags.AddError("Parsing Error", fmt.Sprintf("Unable to parse resquest, got error: %s", err))
+		return nil, diags
+	}
+
+	return bytes.NewBuffer(bytedata), diags
+}
+
+// tokenEndpoint returns the tokens API path of a user, or of one of the
+// user's tokens when tokenID is set.
+func tokenEndpoint(userName, tokenID string) string {
+	endpoint := "tokens/v2/" + url.PathEscape(userName)
+	if tokenID != "" {
+		endpoint += "/" + url.PathEscape(tokenID)
+	}
+	return endpoint
+}
+
+// tokenResourceID formats the resource ID parsed by tokenId.
+func tokenResourceID(tokenID, userName string) string {
+	return tokenID + ":" + userName
 }
 
 func tokenId(id string) (string, string, error) {
@@ -558,7 +555,7 @@ func (c *Client) listTokens(ctx context.Context, userName string) ([]*tokenCreat
 	start := ""
 
 	for {
-		endpoint := fmt.Sprintf("tokens/v2/%s?limit=100", url.PathEscape(userName))
+		endpoint := tokenEndpoint(userName, "") + "?limit=100"
 		if start != "" {
 			endpoint += "&start=" + url.QueryEscape(start)
 		}

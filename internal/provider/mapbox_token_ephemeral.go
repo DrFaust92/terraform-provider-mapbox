@@ -59,19 +59,8 @@ func (r *TokenEphemeralResource) Schema(ctx context.Context, req ephemeral.Schem
 }
 
 func (r *TokenEphemeralResource) Configure(ctx context.Context, req ephemeral.ConfigureRequest, resp *ephemeral.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
-	}
-
-	client, ok := req.ProviderData.(*Client)
-	if !ok {
-		resp.Diagnostics.AddError(
-			"Unexpected Ephemeral Resource Configure Type",
-			fmt.Sprintf("Expected *Client, got: %T. Please report this issue to the provider developers.", req.ProviderData),
-		)
-		return
-	}
-
+	client, diags := clientFromProviderData(req.ProviderData, "Ephemeral Resource")
+	resp.Diagnostics.Append(diags...)
 	r.client = client
 }
 

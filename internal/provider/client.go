@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 )
 
 // Error represents a error from the bitbucket api.
@@ -182,17 +184,27 @@ func (c *Client) Patch(ctx context.Context, endpoint string, jsonpayload *bytes.
 	return c.Do(ctx, "PATCH", endpoint, jsonpayload, "application/json")
 }
 
-// Put is just a helper method to do but with a PUT verb
-func (c *Client) Put(ctx context.Context, endpoint string, jsonpayload *bytes.Buffer) (*http.Response, error) {
-	return c.Do(ctx, "PUT", endpoint, jsonpayload, "application/json")
-}
-
-// PutOnly is just a helper method to do but with a PUT verb and a nil body
-func (c *Client) PutOnly(ctx context.Context, endpoint string) (*http.Response, error) {
-	return c.Do(ctx, "PUT", endpoint, nil, "application/json")
-}
-
 // Delete is just a helper to Do but with a DELETE verb
 func (c *Client) Delete(ctx context.Context, endpoint string) (*http.Response, error) {
 	return c.Do(ctx, "DELETE", endpoint, nil, "application/json")
+}
+
+// clientFromProviderData returns the *Client the provider passes to resources
+// from Configure. It returns nil without error when the provider has not been
+// configured yet.
+func clientFromProviderData(providerData any, kind string) (*Client, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	if providerData == nil {
+		return nil, diags
+	}
+
+	client, ok := providerData.(*Client)
+	if !ok {
+		diags.AddError(
+			fmt.Sprintf("Unexpected %s Configure Type", kind),
+			fmt.Sprintf("Expected *Client, got: %T. Please report this issue to the provider developers.", providerData),
+		)
+	}
+
+	return client, diags
 }
